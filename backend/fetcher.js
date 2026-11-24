@@ -44,7 +44,7 @@ function buildRequestConfig(sub) {
 /**
  * 对某个订阅下的节点执行测速，并广播实时进度
  */
-async function testSubscriptionNodes(sub, nodes, { taskIdPrefix = 'autotest', title, locateNewNodes = false } = {}) {
+async function testSubscriptionNodes(sub, nodes, { taskIdPrefix = 'autotest', title, locateMissingRegions = false } = {}) {
   const settings = db.getSettings();
   const taskId = `${taskIdPrefix}_${sub.id}_${Date.now().toString(36)}`;
 
@@ -61,7 +61,9 @@ async function testSubscriptionNodes(sub, nodes, { taskIdPrefix = 'autotest', ti
     testUrl: settings.testUrl,
     timeout: settings.testTimeout,
     concurrency: settings.testConcurrency,
-    locationProvider: locateNewNodes ? settings.nodeLocationProvider || DEFAULT_PROVIDER : null,
+    locationProvider: locateMissingRegions && nodes.some(node => !node.countryCode)
+      ? settings.nodeLocationProvider || DEFAULT_PROVIDER
+      : null,
     maxRetries: 2, // 自动测速支持重试 2 次，避免节点初始握手抖动导致误判超时
     onProgress: (progress) => {
       broadcast('test_progress', { taskId, subId: sub.id, ...progress });
@@ -256,7 +258,7 @@ async function fetchSubscription(subId, options = {}) {
       try {
         const freshNodes = db.getNodes({ subId });
         if (!freshNodes || freshNodes.length === 0) return;
-        const { aliveCount } = await testSubscriptionNodes(sub, freshNodes, { locateNewNodes: options.initialImport });
+        const { aliveCount } = await testSubscriptionNodes(sub, freshNodes, { locateMissingRegions: true });
         const finalSub = db.updateSubscription(subId, {
           nodeCount: freshNodes.length,
           aliveCount,

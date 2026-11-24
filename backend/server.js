@@ -319,7 +319,7 @@ app.post('/api/subscriptions', authMiddleware, async (req, res) => {
 
     // Auto fetch immediately
     try {
-      await fetchSubscription(newSub.id, { initialImport: true });
+      await fetchSubscription(newSub.id);
     } catch (e) {
       // Non-fatal on creation
     }
@@ -364,7 +364,7 @@ app.post('/api/subscriptions', authMiddleware, async (req, res) => {
     });
     addedSubs.push(created);
     try {
-      await fetchSubscription(created.id, { initialImport: true });
+      await fetchSubscription(created.id);
     } catch (e) {}
   }
 

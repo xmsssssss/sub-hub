@@ -174,3 +174,69 @@ test('Clash responses expose a UTF-8 filename and copying nodes requires authent
     await exit;
   }
 });
+
+test('refreshing an existing subscription enables location lookups only while nodes lack a region', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'sub-hub-refresh-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const backend = path.join(root, 'backend');
+  await fs.cp(path.join(__dirname, '..'), backend, { recursive: true });
+
+  const script = `
+    const assert = require('node:assert/strict');
+    const { once, EventEmitter } = require('node:events');
+    const { applyCountryFlag } = require('./backend/nodeLocation');
+    const db = require('./backend/db');
+    const tester = require('./backend/tester');
+    const fetcher = require('./backend/fetcher');
+    const sub = db.addSubscription({ name: 'Existing', url: 'https://example.test/sub', ip: 'example.test' });
+    db.updateSettings({ nodeLocationProvider: 'ip.sb' });
+    db.setSubscriptionNodes(sub.id, [{
+      id: 'old', name: 'Known', type: 'socks5', server: 'known.example', port: 1080, countryCode: 'US'
+    }]);
+    const upstream = [
+      'socks5://known.example:1080#Known',
+      'socks5://new.example:1080#New'
+    ];
+    require('axios').get = async () => ({ data: upstream.join('\\n') });
+    const lookups = [];
+    tester.testNodes = async (nodes, { locationProvider }) => {
+      lookups.push(locationProvider);
+      return nodes.map(node => {
+        const result = { id: node.id, status: 'alive', delay: 50, inCombinedSub: true };
+        if (!node.countryCode && locationProvider) {
+          result.countryCode = 'JP';
+          result.name = applyCountryFlag(node.name, 'JP');
+        }
+        return result;
+      });
+    };
+    const events = new EventEmitter();
+    fetcher.setBroadcast((type, payload) => events.emit(type, payload));
+    (async () => {
+      for (const [index, options] of [{}, { auto: true }, {}].entries()) {
+        if (index === 1) upstream.push('socks5://later.example:1080#Later');
+        const completed = once(events, 'test_completed');
+        assert.equal((await fetcher.fetchSubscription(sub.id, options)).success, true);
+        await completed;
+        const expected = [['US', applyCountryFlag('Known', 'US')], ['JP', applyCountryFlag('New', 'JP')]];
+        if (index >= 1) expected.push(['JP', applyCountryFlag('Later', 'JP')]);
+        assert.deepEqual(db.getNodes({ subId: sub.id }).map(n => [n.countryCode, n.name]), expected);
+      }
+      assert.deepEqual(lookups, ['ip.sb', 'ip.sb', null]);
+      console.log('refresh assertions passed');
+    })().catch(err => { console.error(err); process.exitCode = 1; });
+  `;
+  const child = spawn(process.execPath, ['-e', script], {
+    cwd: root,
+    env: { ...process.env, NODE_PATH: path.join(__dirname, '../../node_modules') },
+    stdio: ['ignore', 'pipe', 'pipe'],
+    timeout: 10000
+  });
+  let stdout = '';
+  let stderr = '';
+  child.stdout.setEncoding('utf8').on('data', text => { stdout += text; });
+  child.stderr.setEncoding('utf8').on('data', text => { stderr += text; });
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, stderr);
+  assert.match(stdout, /refresh assertions passed/);
+});
