@@ -24,6 +24,7 @@ const DEFAULT_DB = {
     testUrl: 'http://www.gstatic.com/generate_204',
     testTimeout: 5000,
     testConcurrency: 15,
+    nodeLocationProvider: 'cloudflare',
     autoRefreshEnabled: true,
     autoRefreshInterval: '0 */6 * * *', // Default every 6 hours
     autoTestAfterRefresh: true,

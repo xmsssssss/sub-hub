@@ -51,7 +51,7 @@ function parseVmess(uri) {
       cipher: data.scy || 'auto',
       udp: true,
       tls: data.tls === 'tls',
-      'skip-cert-verify': true
+      'skip-cert-verify': data.allowInsecure === undefined ? true : ['1', 'true'].includes(String(data.allowInsecure))
     };
 
     if (data.net) {
@@ -92,17 +92,18 @@ function parseVless(uri) {
       name: decodeURIComponent(u.hash ? u.hash.slice(1) : 'VLESS-' + u.hostname),
       server: u.hostname,
       port: parseInt(u.port || 443, 10),
-      uuid: u.username,
+      uuid: decodeURIComponent(u.username),
       udp: true,
       tls: params.get('security') === 'tls' || params.get('security') === 'reality',
-      'skip-cert-verify': true
+      'skip-cert-verify': !params.has('allowInsecure') || ['1', 'true'].includes(params.get('allowInsecure'))
     };
 
     const flow = params.get('flow');
     if (flow) node.flow = flow;
 
     // VLESS Encryption（后量子加密，新版内核支持）
-    if (params.get('encryption')) node.encryption = params.get('encryption');
+    if (params.get('encryption') && params.get('encryption') !== 'none') node.encryption = params.get('encryption');
+    if (params.get('fp')) node['client-fingerprint'] = params.get('fp');
 
     const net = params.get('type') || 'tcp';
     node.network = net;
@@ -124,7 +125,6 @@ function parseVless(uri) {
         'short-id': params.get('sid') || ''
       };
       if (params.get('sni')) node.servername = params.get('sni');
-      if (params.get('fp')) node['client-fingerprint'] = params.get('fp');
     } else if (params.get('sni')) {
       node.servername = params.get('sni');
     }
@@ -155,42 +155,34 @@ function parseSS(uri) {
       mainPart = qParts[0];
       const params = new URLSearchParams(qParts[1]);
       if (params.get('plugin')) {
-        const pRaw = decodeURIComponent(params.get('plugin'));
+        const pRaw = params.get('plugin');
         const pSplit = pRaw.split(';');
         plugin = pSplit[0];
         pSplit.slice(1).forEach(item => {
-          const [k, v] = item.split('=');
-          if (k) pluginOpts[k] = v || true;
+          const separator = item.indexOf('=');
+          const k = separator < 0 ? item : item.slice(0, separator);
+          const v = separator < 0 ? true : item.slice(separator + 1);
+          if (k) pluginOpts[k] = v;
         });
       }
     }
 
-    if (mainPart.includes('@')) {
-      const [userinfo, hostport] = mainPart.split('@');
-      const decodedUser = safeDecodeBase64(userinfo);
-      if (decodedUser.includes(':')) {
-        [method, password] = decodedUser.split(':');
-      } else {
-        // Maybe not base64 encoded userinfo
-        [method, password] = userinfo.split(':');
-      }
-      const [h, p] = hostport.split(':');
-      server = h;
-      port = parseInt(p, 10);
-    } else {
-      // Entire mainPart is base64
-      const decoded = safeDecodeBase64(mainPart);
-      // Format method:password@server:port
-      const atIdx = decoded.lastIndexOf('@');
-      if (atIdx !== -1) {
-        const creds = decoded.substring(0, atIdx);
-        const hp = decoded.substring(atIdx + 1);
-        [method, password] = creds.split(':');
-        const [h, p] = hp.split(':');
-        server = h;
-        port = parseInt(p, 10);
-      }
+    const decoded = mainPart.includes('@') ? mainPart : safeDecodeBase64(mainPart);
+    const atIdx = decoded.lastIndexOf('@');
+    if (atIdx < 0) return null;
+    const userinfo = decoded.slice(0, atIdx);
+    const credentials = mainPart.includes('@') && !userinfo.includes(':') ? safeDecodeBase64(userinfo) : userinfo;
+    const separator = credentials.indexOf(':');
+    if (separator < 0) return null;
+    method = credentials.slice(0, separator);
+    password = credentials.slice(separator + 1);
+    if (mainPart.includes('@') && userinfo.includes(':')) {
+      method = decodeURIComponent(method);
+      password = decodeURIComponent(password);
     }
+    const endpoint = new URL(`ss://${decoded.slice(atIdx + 1)}`);
+    server = endpoint.hostname.replace(/^\[|\]$/g, '');
+    port = Number(endpoint.port);
 
     if (!server || !port || !method) return null;
 
@@ -225,7 +217,7 @@ function parseTrojan(uri) {
       port: parseInt(u.port || 443, 10),
       password: decodeURIComponent(u.username),
       udp: true,
-      'skip-cert-verify': true
+      'skip-cert-verify': !params.has('allowInsecure') || ['1', 'true'].includes(params.get('allowInsecure'))
     };
 
     if (params.get('sni')) node.sni = params.get('sni');
@@ -263,10 +255,16 @@ function parseHysteria(uri) {
       port: parseInt(u.port || 443, 10),
       password: decodeURIComponent(u.username || params.get('auth') || ''),
       auth: decodeURIComponent(u.username || params.get('auth') || ''),
-      'skip-cert-verify': true
+      'skip-cert-verify': !params.has('insecure') || ['1', 'true'].includes(params.get('insecure'))
     };
 
     if (params.get('sni')) node.sni = params.get('sni');
+    if (params.get('alpn')) node.alpn = params.get('alpn').split(',');
+    if (!isHy2) {
+      if (params.get('upmbps')) node.up = params.get('upmbps');
+      if (params.get('downmbps')) node.down = params.get('downmbps');
+      if (params.get('protocol')) node.protocol = params.get('protocol');
+    }
     if (params.get('obfs')) {
       node.obfs = params.get('obfs');
       if (params.get('obfs-password')) node['obfs-password'] = params.get('obfs-password');
@@ -289,10 +287,10 @@ function parseTuic(uri) {
       server: u.hostname,
       port: parseInt(u.port || 443, 10),
       uuid: u.username,
-      password: u.password,
+      password: decodeURIComponent(u.password),
       'congestion-controller': params.get('congestion_control') || 'bbr',
       'udp-relay-mode': params.get('udp_relay_mode') || 'native',
-      'skip-cert-verify': true
+      'skip-cert-verify': !params.has('allow_insecure') || ['1', 'true'].includes(params.get('allow_insecure'))
     };
     if (params.get('sni')) node.sni = params.get('sni');
     if (params.get('alpn')) node.alpn = params.get('alpn').split(',');
@@ -496,10 +494,11 @@ function parseSocksHttp(uri) {
       type: type.includes('socks') ? 'socks5' : 'http',
       name: decodeURIComponent(u.hash ? u.hash.slice(1) : `${type.toUpperCase()}-${u.hostname}:${u.port}`),
       server: u.hostname,
-      port: parseInt(u.port || (type === 'http' ? 80 : 1080), 10)
+      port: parseInt(u.port || (type === 'https' ? 443 : type === 'http' ? 80 : 1080), 10)
     };
     if (u.username) node.username = decodeURIComponent(u.username);
     if (u.password) node.password = decodeURIComponent(u.password);
+    if (type === 'https') node.tls = true;
     return node;
   } catch (e) {
     return null;

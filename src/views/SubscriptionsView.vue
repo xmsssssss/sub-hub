@@ -285,6 +285,7 @@
                     <th width="190">服务器 : 端口</th>
                     <th width="85">整合状态</th>
                     <th width="95">延迟</th>
+                    <th width="56">操作</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -317,6 +318,7 @@
                       </span>
                       <span v-else class="delay-badge delay-untested">未测速</span>
                     </td>
+                    <td><NodeCopyButton :node-id="node.id" /></td>
                   </tr>
                 </tbody>
               </table>
@@ -435,6 +437,7 @@ import {
   List
 } from 'lucide-vue-next';
 import api from '../api';
+import NodeCopyButton from '../components/NodeCopyButton.vue';
 import { copyToClipboard } from '../utils/clipboard';
 
 const emit = defineEmits(['view-nodes', 'data-changed', 'test-sub']);
@@ -543,6 +546,7 @@ const updateSubNodeInPlace = (nodeResult) => {
   if (!nodeResult || !nodeResult.id || !isEditing.value) return;
   const target = subNodes.value.find(n => n.id === nodeResult.id);
   if (target) {
+    if (nodeResult.countryCode) Object.assign(target, { name: nodeResult.name, countryCode: nodeResult.countryCode });
     if (typeof nodeResult.delay === 'number') target.delay = nodeResult.delay;
     if (nodeResult.status) target.status = nodeResult.status;
     if (nodeResult.inCombinedSub !== undefined) target.inCombinedSub = Boolean(nodeResult.inCombinedSub);
@@ -557,6 +561,7 @@ const updateSubNodesInPlace = (resultsList) => {
     const n = subNodes.value[i];
     const res = map.get(n.id);
     if (res) {
+      if (res.countryCode) Object.assign(n, { name: res.name, countryCode: res.countryCode });
       if (typeof res.delay === 'number') n.delay = res.delay;
       if (res.status) n.status = res.status;
       if (res.inCombinedSub !== undefined) n.inCombinedSub = Boolean(res.inCombinedSub);

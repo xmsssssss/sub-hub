@@ -137,7 +137,7 @@
               <th width="95">网络 / 伪装</th>
               <th width="115">整合订阅</th>
               <th width="110">延迟</th>
-              <th width="90" class="th-actions">操作</th>
+              <th width="120" class="th-actions">操作</th>
             </tr>
           </thead>
           <tbody>
@@ -211,6 +211,7 @@
 
               <td>
                 <div class="table-actions">
+                  <NodeCopyButton :node-id="node.id" />
                   <button
                     class="action-btn"
                     title="单独测速 (超时自动重试3次)"
@@ -337,6 +338,7 @@ import {
   ShieldAlert
 } from 'lucide-vue-next';
 import api from '../api';
+import NodeCopyButton from '../components/NodeCopyButton.vue';
 
 const props = defineProps({
   initialSubId: { type: String, default: '' },
@@ -557,6 +559,7 @@ const updateNodeInPlace = (nodeResult) => {
   if (!nodeResult || !nodeResult.id) return;
   const target = nodes.value.find(n => n.id === nodeResult.id);
   if (target) {
+    if (nodeResult.countryCode) Object.assign(target, { name: nodeResult.name, countryCode: nodeResult.countryCode });
     if (typeof nodeResult.delay === 'number') target.delay = nodeResult.delay;
     if (nodeResult.status) target.status = nodeResult.status;
     if (nodeResult.inCombinedSub !== undefined) target.inCombinedSub = Boolean(nodeResult.inCombinedSub);
@@ -572,6 +575,7 @@ const updateNodesInPlace = (resultsList) => {
     const node = nodes.value[i];
     const res = map.get(node.id);
     if (res) {
+      if (res.countryCode) Object.assign(node, { name: res.name, countryCode: res.countryCode });
       if (typeof res.delay === 'number') node.delay = res.delay;
       if (res.status) node.status = res.status;
       if (res.inCombinedSub !== undefined) node.inCombinedSub = Boolean(res.inCombinedSub);

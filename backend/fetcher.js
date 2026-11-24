@@ -4,6 +4,7 @@ const yaml = require('yaml');
 const db = require('./db');
 const { parseSubscriptionContent } = require('./parser');
 const tester = require('./tester');
+const { applyCountryFlag, DEFAULT_PROVIDER } = require('./nodeLocation');
 
 const DEFAULT_USER_AGENT = 'ClashMeta/1.19.31 (Clash.Meta; Linux x86_64)';
 
@@ -43,7 +44,7 @@ function buildRequestConfig(sub) {
 /**
  * 对某个订阅下的节点执行测速，并广播实时进度
  */
-async function testSubscriptionNodes(sub, nodes, { taskIdPrefix = 'autotest', title } = {}) {
+async function testSubscriptionNodes(sub, nodes, { taskIdPrefix = 'autotest', title, locateNewNodes = false } = {}) {
   const settings = db.getSettings();
   const taskId = `${taskIdPrefix}_${sub.id}_${Date.now().toString(36)}`;
 
@@ -60,6 +61,7 @@ async function testSubscriptionNodes(sub, nodes, { taskIdPrefix = 'autotest', ti
     testUrl: settings.testUrl,
     timeout: settings.testTimeout,
     concurrency: settings.testConcurrency,
+    locationProvider: locateNewNodes ? settings.nodeLocationProvider || DEFAULT_PROVIDER : null,
     maxRetries: 2, // 自动测速支持重试 2 次，避免节点初始握手抖动导致误判超时
     onProgress: (progress) => {
       broadcast('test_progress', { taskId, subId: sub.id, ...progress });
@@ -221,11 +223,13 @@ async function fetchSubscription(subId, options = {}) {
     });
 
     const mergedNodes = nodes.map(n => {
+      delete n.countryCode;
       const key = `${n.type}:${n.server}:${n.port}:${n.uuid || n.password || ''}`;
       const old = existingMap.get(key);
       if (old) {
         return {
           ...n,
+          ...(old.countryCode ? { countryCode: old.countryCode, name: applyCountryFlag(n.name, old.countryCode) } : {}),
           delay: old.delay || 0,
           status: old.status || 'untested',
           inCombinedSub: Boolean(old.inCombinedSub),
@@ -252,7 +256,7 @@ async function fetchSubscription(subId, options = {}) {
       try {
         const freshNodes = db.getNodes({ subId });
         if (!freshNodes || freshNodes.length === 0) return;
-        const { aliveCount } = await testSubscriptionNodes(sub, freshNodes);
+        const { aliveCount } = await testSubscriptionNodes(sub, freshNodes, { locateNewNodes: options.initialImport });
         const finalSub = db.updateSubscription(subId, {
           nodeCount: freshNodes.length,
           aliveCount,

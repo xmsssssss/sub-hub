@@ -2,8 +2,10 @@ const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const net = require('net');
+const { randomBytes } = require('crypto');
 const { spawn } = require('child_process');
 const yaml = require('yaml');
+const { applyCountryFlag, lookupCountryCode } = require('./nodeLocation');
 
 class MihomoTester {
   constructor() {
@@ -80,6 +82,7 @@ class MihomoTester {
     delete p.checked;
     delete p.inCombinedSub;
     delete p.retriesUsed;
+    delete p.countryCode;
 
     // Ensure port is int
     if (p.port) p.port = parseInt(p.port, 10);
@@ -139,14 +142,14 @@ class MihomoTester {
     }
   }
 
-  async startMihomoWithNodes(nodes, { taskId, apiPort, secret, configFile }) {
+  async startMihomoWithNodes(nodes, { taskId, apiPort, secret, configFile, locationProxy }) {
     this.ensureTempDir();
 
     const cleanProxies = nodes.map(n => this.cleanProxyForMihomo(n));
 
     // Mihomo configuration
     const configData = {
-      'mixed-port': 0, // 设为 0 关闭本地代理端口监听，测速仅需 external-controller RESTful API，避免端口冲突或权限限制
+      'mixed-port': locationProxy?.port || 0,
       'allow-lan': false,
       mode: 'rule',
       'log-level': 'warning',
@@ -165,6 +168,16 @@ class MihomoTester {
       },
       proxies: cleanProxies
     };
+
+    if (locationProxy) {
+      // Route each authenticated lookup through its exact tested node, never DIRECT.
+      configData.authentication = nodes.map(n => `${locationProxy.users.get(n.id)}:${locationProxy.password}`);
+      configData['proxy-groups'] = nodes.map(n => ({ name: locationProxy.users.get(n.id), type: 'select', proxies: [n.name] }));
+      configData.rules = [...nodes.map(n => {
+        const user = locationProxy.users.get(n.id);
+        return `IN-USER,${user},${user}`;
+      }), 'MATCH,REJECT'];
+    }
 
     fs.writeFileSync(configFile, yaml.stringify(configData), 'utf8');
 
@@ -382,7 +395,7 @@ class MihomoTester {
   /**
    * Run speed / delay test in batches with concurrency limit
    */
-  async testNodes(nodes, { taskId, testUrl = 'http://www.gstatic.com/generate_204', timeout = 5000, concurrency = 10, maxRetries = 0, onProgress = null } = {}) {
+  async testNodes(nodes, { taskId, testUrl = 'http://www.gstatic.com/generate_204', timeout = 5000, concurrency = 10, maxRetries = 0, locationProvider = null, onProgress = null } = {}) {
     if (!nodes || nodes.length === 0) {
       return [];
     }
@@ -390,6 +403,19 @@ class MihomoTester {
     const currentTaskId = taskId || 'task_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
     this.ensureTempDir();
     const apiPort = await this.getFreePort();
+    let locationProxy;
+    if (locationProvider) {
+      let port;
+      do {
+        port = await this.getFreePort();
+      } while (port === apiPort);
+      const prefix = `geo-${randomBytes(6).toString('hex')}`;
+      locationProxy = {
+        port,
+        password: randomBytes(18).toString('hex'),
+        users: new Map(nodes.map((node, index) => [node.id, `${prefix}-${index + 1}`]))
+      };
+    }
     const secret = 'mihomo_sub_test_' + Math.random().toString(36).substring(2, 8);
     const configFile = path.join(this.configDir, `config_${currentTaskId}.yaml`);
 
@@ -403,6 +429,7 @@ class MihomoTester {
 
       // 对测速节点名称去重，避免 Mihomo 解析 yaml 时出现 duplicate proxy name 错误退出
       const uniqueNamedNodes = this.ensureUniqueNodeNames(nodes);
+      const originalNames = new Map(nodes.map(node => [node.id, node.name]));
 
       // 1. Start mihomo instance loaded with these nodes
       //    若订阅中含有当前内核不支持的协议（如旧内核不支持 anytls），自动剔除该部分节点后重试，
@@ -416,7 +443,8 @@ class MihomoTester {
           taskId: currentTaskId,
           apiPort,
           secret,
-          configFile
+          configFile,
+          locationProxy
         });
         if (startRes && startRes.ok) break;
 
@@ -433,6 +461,12 @@ class MihomoTester {
       }
 
       const allUnsupported = workingNodes.length === 0 && unsupportedNodes.length > 0;
+
+      if (!allUnsupported && !startRes?.ok && locationProxy) {
+        await this.stopMihomoTask(currentTaskId);
+        locationProxy = undefined;
+        startRes = await this.startMihomoWithNodes(workingNodes, { taskId: currentTaskId, apiPort, secret, configFile });
+      }
 
       if (!allUnsupported && (!startRes || !startRes.ok)) {
         const reason = startRes?.error || '未知错误';
@@ -468,7 +502,7 @@ class MihomoTester {
                 onProgress({
                   current: results.length,
                   total,
-                  retrying: { name, currentRetry, totalRetries }
+                  retrying: { name: originalNames.get(node.id) || name, currentRetry, totalRetries }
                 });
               }
             },
@@ -481,13 +515,20 @@ class MihomoTester {
 
           const result = {
             id: node.id,
-            name: node.name,
+            name: originalNames.get(node.id) || node.name,
             delay: delay,
             status: isAlive ? 'alive' : 'failed',
             inCombinedSub: isAlive, // 成功的加入整合订阅，失败/重试超时的不加入
             retriesUsed: testRes.retriesUsed,
             lastTestTime: new Date().toISOString()
           };
+          if (isAlive && locationProxy && !node.countryCode) {
+            const countryCode = await lookupCountryCode(locationProvider, { ...locationProxy, username: locationProxy.users.get(node.id) });
+            if (countryCode) {
+              result.countryCode = countryCode;
+              result.name = applyCountryFlag(result.name, countryCode);
+            }
+          }
           results.push(result);
           if (onProgress) {
             onProgress({
@@ -521,6 +562,9 @@ class MihomoTester {
 
     } finally {
       await this.stopMihomoTask(currentTaskId);
+      try {
+        fs.rmSync(configFile, { force: true });
+      } catch (e) {}
     }
   }
 }

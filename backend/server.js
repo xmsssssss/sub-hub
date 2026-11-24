@@ -6,6 +6,7 @@ const { WebSocketServer } = require('ws');
 const jwt = require('jsonwebtoken');
 const path = require('path');
 const yaml = require('yaml');
+const contentDisposition = require('content-disposition');
 
 const db = require('./db');
 const { parseUri, parseSubscriptionContent } = require('./parser');
@@ -15,6 +16,7 @@ const fetcher = require('./fetcher');
 const coreManager = require('./coreManager');
 const fofaManager = require('./fofaManager');
 const { fetchSubscription, fetchAllSubscriptions } = fetcher;
+const { PROVIDERS, DEFAULT_PROVIDER } = require('./nodeLocation');
 const scheduler = require('./scheduler');
 
 const app = express();
@@ -99,6 +101,12 @@ app.get('/sub/:token', (req, res) => {
 
   // Filter nodes according to profile config
   const filteredNodes = generator.filterNodes(allNodes, profile);
+  const extension = format === 'base64' ? 'txt' : 'yaml';
+  const profileName = Buffer.from(String(profile.name || 'subscription')).toString('utf8').replace(/[\\/\x00-\x1f\x7f]/g, '_');
+  const filename = `${profileName}.${extension}`;
+  const asciiFilename = /^[\x20-\x7e]+$/.test(filename) && !/%[\da-f]{2}/i.test(filename)
+    ? filename : `subscription.${extension}`;
+  res.setHeader('Content-Disposition', contentDisposition(filename, { fallback: asciiFilename }));
 
   if (format === 'base64') {
     const base64Data = generator.generateBase64Subscription(filteredNodes);
@@ -112,7 +120,6 @@ app.get('/sub/:token', (req, res) => {
   res.setHeader('Content-Type', 'text/yaml; charset=utf-8');
   res.setHeader('profile-update-interval', '6');
   res.setHeader('Subscription-Userinfo', 'upload=0; download=0; total=1073741824000; expire=0');
-  res.setHeader('Content-Disposition', `attachment; filename="${encodeURIComponent(profile.name || 'subscription')}.yaml"`);
   res.send(clashYaml);
 });
 
@@ -194,6 +201,9 @@ app.get('/api/settings', authMiddleware, (req, res) => {
 
 app.post('/api/settings', authMiddleware, (req, res) => {
   const { fofaApiKey, fofaEmail, ...safeUpdates } = req.body || {};
+  if (Object.hasOwn(safeUpdates, 'nodeLocationProvider') && !Object.hasOwn(PROVIDERS, safeUpdates.nodeLocationProvider)) {
+    return res.status(400).json({ error: '无效的节点位置查询服务' });
+  }
   db.updateSettings(safeUpdates);
   scheduler.restart();
   res.json(getPublicSettings());
@@ -309,7 +319,7 @@ app.post('/api/subscriptions', authMiddleware, async (req, res) => {
 
     // Auto fetch immediately
     try {
-      await fetchSubscription(newSub.id);
+      await fetchSubscription(newSub.id, { initialImport: true });
     } catch (e) {
       // Non-fatal on creation
     }
@@ -354,7 +364,7 @@ app.post('/api/subscriptions', authMiddleware, async (req, res) => {
     });
     addedSubs.push(created);
     try {
-      await fetchSubscription(created.id);
+      await fetchSubscription(created.id, { initialImport: true });
     } catch (e) {}
   }
 
@@ -420,6 +430,7 @@ app.post('/api/nodes/import-raw', authMiddleware, (req, res) => {
   if (nodes.length === 0) {
     return res.status(400).json({ error: '未能识别出任何有效节点' });
   }
+  for (const node of nodes) delete node.countryCode;
 
   // Create as manual subscription or add directly
   const finalSubName = (subName && subName.trim()) ? subName.trim() : db.getNextSubName();
@@ -458,6 +469,7 @@ app.post('/api/nodes/import-raw', authMiddleware, (req, res) => {
         testUrl: settings.testUrl,
         timeout: settings.testTimeout,
         concurrency: settings.testConcurrency,
+        locationProvider: settings.nodeLocationProvider || DEFAULT_PROVIDER,
         maxRetries: 2,
         onProgress: (progress) => {
           broadcast('test_progress', { taskId, subId: sub.id, ...progress });
@@ -494,6 +506,13 @@ app.get('/api/nodes', authMiddleware, (req, res) => {
   const { subId, protocol, status, keyword, inCombinedSub } = req.query;
   const nodes = db.getNodes({ subId, protocol, status, keyword, inCombinedSub });
   res.json(nodes);
+});
+
+app.get('/api/nodes/:id/share', authMiddleware, (req, res) => {
+  const node = db.getNode(req.params.id);
+  if (!node) return res.status(404).json({ error: '节点不存在' });
+  res.setHeader('Cache-Control', 'no-store');
+  res.json(generator.generateNodeShare(node));
 });
 
 app.put('/api/nodes/:id', authMiddleware, (req, res) => {

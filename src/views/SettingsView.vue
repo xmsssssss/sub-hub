@@ -149,6 +149,15 @@
           </div>
 
           <div class="form-group">
+            <label for="node-location-provider">节点出口位置查询</label>
+            <select id="node-location-provider" v-model="settings.nodeLocationProvider">
+              <option value="cloudflare">Cloudflare Trace（默认）</option>
+              <option value="ip.sb">IP.SB GeoIP</option>
+              <option value="ip-api">IP-API（HTTP）</option>
+            </select>
+          </div>
+
+          <div class="form-group">
             <label class="checkbox-label">
               <input type="checkbox" v-model="settings.autoTestAfterRefresh" />
               <span>订阅刷新后自动执行延迟测速</span>
@@ -324,6 +333,7 @@ const settings = reactive({
   testUrl: 'http://www.gstatic.com/generate_204',
   testTimeout: 5000,
   testConcurrency: 15,
+  nodeLocationProvider: 'cloudflare',
   autoRefreshEnabled: true,
   autoRefreshInterval: '0 */6 * * *',
   autoTestAfterRefresh: true,
